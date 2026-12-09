@@ -4,6 +4,7 @@ import {
   INITIAL_ADMIN_INVENTORY,
   MENU_BANNER_PALETTE,
 } from "@/lib/admin-data";
+import { getSupabaseAdmin } from "@/lib/supabase";
 import type {
   AdminIngredientRecord,
   AdminInventoryRecord,
@@ -72,7 +73,97 @@ function createInitialSnapshot(): InventorySnapshot {
   };
 }
 
+interface SupabaseInventoryRow {
+  id: string;
+  kind: AdminItemKind;
+  code: string | null;
+  name: string;
+  category: string;
+  price: number;
+  stock: number;
+  min_stock: number;
+  unit: "gram" | "ml" | "pcs" | null;
+  status: MenuStatus | null;
+  banner_bg: string | null;
+  recipe: MenuRecipeIngredient[] | null;
+  updated_at: string;
+}
+
+function rowToRecord(row: SupabaseInventoryRow): AdminInventoryRecord {
+  if (row.kind === "menu") {
+    return {
+      id: row.id,
+      kind: "menu",
+      code: row.code ?? createMenuCode(row.name),
+      name: row.name,
+      category: row.category as MenuCategory,
+      price: row.price,
+      stock: row.stock,
+      status: row.status ?? (row.stock <= 0 ? "Habis" : "Tersedia"),
+      bannerBg: row.banner_bg ?? MENU_BANNER_PALETTE[0],
+      recipe: Array.isArray(row.recipe) ? row.recipe : [],
+    };
+  }
+  return {
+    id: row.id,
+    kind: "bahan",
+    name: row.name,
+    category: "Bahan Baku",
+    stock: row.stock,
+    minStock: row.min_stock,
+    unit: row.unit ?? "gram",
+  };
+}
+
+function recordToRow(record: AdminInventoryRecord) {
+  if (record.kind === "menu") {
+    return {
+      id: record.id,
+      kind: "menu",
+      code: record.code,
+      name: record.name,
+      category: record.category,
+      price: record.price,
+      stock: record.stock,
+      min_stock: 0,
+      unit: null,
+      status: record.status,
+      banner_bg: record.bannerBg,
+      recipe: record.recipe ?? [],
+      updated_at: new Date().toISOString(),
+    };
+  }
+  return {
+    id: record.id,
+    kind: "bahan",
+    code: null,
+    name: record.name,
+    category: "Bahan Baku",
+    price: 0,
+    stock: record.stock,
+    min_stock: record.minStock,
+    unit: record.unit,
+    status: null,
+    banner_bg: null,
+    recipe: [],
+    updated_at: new Date().toISOString(),
+  };
+}
+
 async function readSnapshotFromDisk(): Promise<InventorySnapshot> {
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("pos_inventory")
+      .select("*")
+      .order("updated_at", { ascending: false });
+    if (!error && Array.isArray(data)) {
+      return {
+        records: (data as SupabaseInventoryRow[]).map(rowToRecord),
+        lastUpdated: formatTimestamp(),
+      };
+    }
+  }
   try {
     const raw = await readFile(INVENTORY_FILE, "utf8");
     const parsed = JSON.parse(raw) as InventorySnapshot;
@@ -106,6 +197,24 @@ async function readSnapshotFromDisk(): Promise<InventorySnapshot> {
 }
 
 async function writeSnapshotToDisk(snapshot: InventorySnapshot): Promise<void> {
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const rows = snapshot.records.map(recordToRow);
+    const { error } = await supabase
+      .from("pos_inventory")
+      .upsert(rows, { onConflict: "id" });
+    if (!error) {
+      const ids = snapshot.records.map((r) => r.id);
+      if (ids.length > 0) {
+        await supabase
+          .from("pos_inventory")
+          .delete()
+          .not("id", "in", `(${ids.map((id) => `"${id}"`).join(",")})`);
+      }
+      return;
+    }
+  }
+
   await mkdir(DATA_DIR, { recursive: true });
   await writeFile(INVENTORY_FILE, JSON.stringify(snapshot, null, 2), "utf8");
 }

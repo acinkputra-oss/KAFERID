@@ -4,7 +4,7 @@ import { getSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: Request) {
   const session = await getSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -13,6 +13,10 @@ export async function GET() {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  const summary = await getSalesSummary();
+  const { searchParams } = new URL(request.url);
+  const date = searchParams.get("date");
+  const month = searchParams.get("month");
+
+  const summary = await getSalesSummary({ date, month });
   return NextResponse.json(summary, { status: 200 });
 }
